@@ -1,0 +1,47 @@
+# Environment and Virtual Env
+.env
+.venv/
+runtime_test_venv/
+__pycache__/
+.aider*
+.DS_Store
+
+# Data and Uploads
+output/
+uploads/
+*.pdf
+# Keep some specific csv files if they are part of the core logic, 
+# but usually raw data is ignored. I'll leave them for now unless they are huge.
+
+# Logs and Debug files
+*.txt
+*.log
+agent_err.txt
+
+# Generated SQL and HTML reports
+*.sql
+*.html
+
+# Python
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# Temporary or one-off test/utility scripts
+check_chunks_18.py
+extract_p18.py
+find_rate.py
+fix_p18.py
+generate_page_jsons.py
+generate_styled_sessions.py
+migrate_sqlite_to_pg.py
+prompt.py
+query_agent.py
+test_create_session.py
+test_es.py
+test_final_query.py
+trigger_ingest.py
+grep
+

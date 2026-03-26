@@ -1,0 +1,573 @@
+# Financial RAG + Visualization — Mermaid Diagrams
+
+---
+
+## Diagram 1 — Full System Flowchart
+
+```mermaid
+flowchart TD
+    classDef frontend  fill:#EEEDFE,stroke:#534AB7,color:#26215C
+    classDef langgraph fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef llm       fill:#FAEEDA,stroke:#854F0B,color:#412402
+    classDef viz       fill:#FAECE7,stroke:#993C1D,color:#4A1B0C
+    classDef storage   fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+    classDef retrieval fill:#E6F1FB,stroke:#185FA5,color:#042C53
+    classDef decision  fill:#FAC775,stroke:#BA7517,color:#412402
+
+    subgraph FRONTEND
+        UI["User types Arabic query"]
+        RENDER["st.markdown + st.plotly_chart"]
+    end
+
+    subgraph STORAGE
+        SS["st.session_state\nmessage history"]
+        CHK["PostgreSQL Checkpointer\nintra-session state"]
+        LTM["pgvector\nlong-term memory"]
+    end
+
+    subgraph LANGGRAPH_WORKFLOW
+        IM["inject_memory"]
+        CI["classify_intent\nreturns intent + sub_queries"]
+        RT["retrieve\nasyncio.gather all backends"]
+        FR["fuse_results\nRRF k=60"]
+        SY["synthesize\nLLM call 1"]
+        ID{"intent_detector\nneeds_visualization?"}
+        RB["response_builder"]
+
+        subgraph RETRIEVAL_BACKENDS
+            VEC["pgvector\ncosine search\nnomic-embed-text:latest"]
+            KW["Elasticsearch\nBM25 + arabic_analyzer"]
+            SQL["PostgreSQL SQL\nnbe_financial_records ILIKE"]
+        end
+
+        subgraph VISUALIZATION_PIPELINE
+            DE["data_extractor_node\nLLM call 2 temp=0.0"]
+            CG["chart_generator_node"]
+        end
+
+        subgraph LLM_CHAIN
+            G["Groq\nllama-3.3-70b"]
+            GEM["Gemini\ngemini-2.5-flash"]
+            HF["HuggingFace\nqwen3-vl-235b"]
+            NV["NVIDIA\nqwen3.5-397b"]
+            OL["Ollama\nqwen2.5:7b local"]
+        end
+    end
+
+    UI -->|"POST /query QueryRequest"| IM
+    UI --> SS
+    SS --> RENDER
+
+    IM <-->|"similarity search"| LTM
+    IM --> CI
+    CI --> RT
+
+    RT --> VEC
+    RT --> KW
+    RT --> SQL
+    VEC --> FR
+    KW --> FR
+    SQL --> FR
+
+    FR --> SY
+    SY --> G
+    G -->|fail| GEM
+    GEM -->|fail| HF
+    HF -->|fail| NV
+    NV -->|fail| OL
+    G -->|"answer string"| ID
+    GEM -->|"answer string"| ID
+    HF -->|"answer string"| ID
+    NV -->|"answer string"| ID
+    OL -->|"answer string"| ID
+
+    ID -->|"True"| DE
+    ID -->|"False"| RB
+    DE --> CG
+    CG --> RB
+    RB -->|"QueryResponse JSON"| RENDER
+
+    SY <--> CHK
+
+    class UI,RENDER frontend
+    class IM,CI,RT,FR,SY,RB langgraph
+    class G,GEM,HF,NV,OL llm
+    class DE,CG viz
+    class SS,CHK,LTM storage
+    class VEC,KW,SQL retrieval
+    class ID decision
+```
+
+> Shows the full request lifecycle. The conditional branch at [intent_detector](file:///home/ahmedsoliman/AI_projects/financial_task_visuals/Financial-main/agent/app/graph/nodes/intent_detector_node.py#13-30) is the key routing decision separating text-only from visualization responses.
+
+---
+
+## Diagram 2 — AgentState Data Flow
+
+```mermaid
+flowchart LR
+    classDef node_ fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef field_ fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A,shape:rect
+
+    PQ["process_query"]
+    IM["inject_memory"]
+    CI["classify_intent"]
+    RT["retrieve"]
+    FR["fuse_results"]
+    SY["synthesize"]
+    ID["intent_detector_node"]
+    DE["data_extractor_node"]
+    CG["chart_generator_node"]
+    RB["response_builder_node"]
+    API["_state_to_response"]
+
+    PQ -->|"query: str"| IM
+    PQ -->|"query: str"| CI
+    PQ -->|"request: dict"| RT
+    PQ -->|"user_id: str"| IM
+    PQ -->|"session_id: str"| IM
+
+    IM -->|"long_term_context: str"| SY
+
+    CI -->|"intent: str"| RT
+    CI -->|"sub_queries: List[str]"| RT
+
+    RT -->|"vector_results: List[dict]"| FR
+    RT -->|"keyword_results: List[dict]"| FR
+    RT -->|"sql_results: List[dict]"| FR
+    RT -->|"graph_results: List[dict]"| FR
+    RT -->|"retrieval_strategy: str"| API
+
+    FR -->|"fused_results: List[dict]"| SY
+
+    SY -->|"answer: str"| ID
+    SY -->|"answer: str"| DE
+    SY -->|"answer: str"| RB
+    SY -->|"confidence: float"| API
+    SY -->|"sources: List[dict]"| API
+
+    ID -->|"needs_visualization: bool"| DE
+
+    PQ -->|"query: str"| DE
+    DE -->|"chart_spec: dict"| CG
+    DE -->|"data_points: List[dict]"| API
+
+    CG -->|"chart_object: str"| RB
+
+    RB -->|"final_response: dict"| API
+```
+
+> Every arrow is a field written by the left node and read by the right node. Follows the exact [AgentState](file:///home/ahmedsoliman/AI_projects/financial_task_visuals/Financial-main/agent/app/orchestrator.py#47-74) TypedDict fields.
+
+---
+
+## Diagram 3 — LLM Provider Fallback Chain
+
+```mermaid
+flowchart LR
+    classDef entry   fill:#EEEDFE,stroke:#534AB7,color:#26215C
+    classDef provider fill:#FAEEDA,stroke:#854F0B,color:#412402
+    classDef ok      fill:#D4EDDA,stroke:#28A745,color:#155724
+    classDef fail    fill:#F8D7DA,stroke:#DC3545,color:#721C24
+
+    C1["Call 1 — synthesize\ntemp=0.1  max_tokens=1024"]
+    C2["Call 2 — data_extractor\ntemp=0.0  max_tokens=600"]
+
+    G["Groq\nllama-3.3-70b-versatile\n~1-3 s"]
+    GEM["Gemini\ngemini-2.5-flash\n~2-5 s"]
+    HF["HuggingFace\nqwen3-vl-235b-a22b\n~5-15 s"]
+    NV["NVIDIA NIM\nqwen3.5-397b-a17b\n~3-8 s"]
+    OL["Ollama local\nqwen2.5:7b\n~10-30 s"]
+
+    OK["Return response text"]
+    ERR["Arabic error message\nreturned as answer"]
+
+    C1 --> G
+    C2 --> G
+
+    G -->|"success"| OK
+    G -->|"HTTP error / timeout / rate limit"| GEM
+
+    GEM -->|"success"| OK
+    GEM -->|"HTTP error / API key invalid"| HF
+
+    HF -->|"success"| OK
+    HF -->|"HTTP 503 / model unavailable"| NV
+
+    NV -->|"success"| OK
+    NV -->|"HTTP error / quota exceeded"| OL
+
+    OL -->|"success"| OK
+    OL -->|"connection refused / model not pulled"| ERR
+
+    class C1,C2 entry
+    class G,GEM,HF,NV,OL provider
+    class OK ok
+    class ERR fail
+```
+
+> Both LLM calls share the identical provider chain. [call_ollama](file:///home/ahmedsoliman/AI_projects/financial_task_visuals/Financial-main/agent/app/llm_client.py#215-243) uses a different payload shape (prompt string, not messages list) making it the true last resort.
+
+---
+
+## Diagram 4 — Retrieval and Fusion Pipeline
+
+```mermaid
+flowchart TD
+    classDef retrieval fill:#E6F1FB,stroke:#185FA5,color:#042C53
+    classDef fusion    fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef data_     fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+
+    SQ["sub_queries: List[str]\nfrom classify_intent"]
+
+    subgraph PARALLEL["asyncio.gather — all backends run concurrently"]
+        subgraph VEC_BRANCH["pgvector Branch"]
+            V1["generate_embedding\nnomic-embed-text:latest\n768-dim vector via Ollama"]
+            V2["SELECT text, page_number\n1 - embedding <=> query_vec\nFROM document_chunks\nORDER BY cosine dist\nLIMIT top_k"]
+            V3["List[SourceChunk]\nsource_type=vector\nscore = 1 - cosine_dist"]
+            V1 --> V2 --> V3
+        end
+
+        subgraph KW_BRANCH["Elasticsearch Branch"]
+            K1["financial_metrics index\nmatch metric_name boost x3\nmatch_phrase boost x10\nexact_value term boost x10"]
+            K2["financial_documents index\narabic_analyzer boost x2\nmatch_phrase boost x5"]
+            K3["merge + sort by _score\nList[SourceChunk]\nsource_type=keyword"]
+            K1 --> K3
+            K2 --> K3
+        end
+
+        subgraph SQL_BRANCH["PostgreSQL SQL Branch"]
+            S1["_extract_search_terms\nstop-word removal\nal prefix stripping"]
+            S2["ILIKE match on\naccount_name OR category\nnbe_financial_records"]
+            S3["score = min(0.95, 0.5 + match_count x 0.15)\nList[SourceChunk]\nsource_type=sql"]
+            S1 --> S2 --> S3
+        end
+
+        subgraph GRAPH_BRANCH["Neo4j Branch"]
+            G1["graph_search\nLineItem fuzzy match"]
+            G2["returns SourceChunk\n+ GraphTriple list"]
+            G1 --> G2
+        end
+    end
+
+    subgraph RRF["RRF Fusion"]
+        F1["rrf_score += 1 / 60 + rank + 1\nper result list"]
+        F2["dedup by hash of text 200 chars"]
+        F3["sort descending by rrf_score"]
+        F4["top 15 results"]
+        F1 --> F2 --> F3 --> F4
+    end
+
+    CTX["aggregated_context string\nSOURCE_TYPE | Page N | Score X\ntext content\nseparated by ---"]
+
+    SQ --> PARALLEL
+    V3 --> F1
+    K3 --> F1
+    S3 --> F1
+    G2 --> F1
+
+    F4 --> CTX
+
+    class V1,V2,V3 retrieval
+    class K1,K2,K3 retrieval
+    class S1,S2,S3 retrieval
+    class G1,G2 retrieval
+    class F1,F2,F3,F4 fusion
+    class SQ,CTX data_
+```
+
+> Each branch runs independently via `asyncio.gather`. RRF rewards documents appearing in multiple backends. Top 15 results form the LLM context window.
+
+---
+
+## Diagram 5 — Visualization Pipeline Detail
+
+```mermaid
+flowchart TD
+    classDef viz     fill:#FAECE7,stroke:#993C1D,color:#4A1B0C
+    classDef decision fill:#FAC775,stroke:#BA7517,color:#412402
+    classDef ok      fill:#D4EDDA,stroke:#28A745,color:#155724
+    classDef skip    fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A
+
+    SY["synthesize outputs answer\nMarkdown table may be included"]
+
+    subgraph INTENT["intent_detector_node"]
+        KW["keyword scan: O(1) set lookup\nexamples: رسم - مخطط - قارن - تطور - ارسم\nchart - plot - compare - trend"]
+        NV{"needs_visualization\nTrue or False"}
+        KW --> NV
+    end
+
+    subgraph EXTRACT["data_extractor_node — LLM call 2"]
+        EP["build _EXTRACTION_PROMPT_TEMPLATE\nanswertext + user_question"]
+        LC["call LLM chain\ntemp=0.0  max_tokens=600"]
+        PV["_parse_and_validate\n1. strip markdown fences\n2. json.JSONDecoder raw_decode\n3. _validate_spec type check\n4. _to_floats numeric conv\n5. pad or truncate arrays"]
+        CS{"chart_spec\nchart_type?"}
+        EP --> LC --> PV --> CS
+    end
+
+    subgraph GENERATE["chart_generator_node"]
+        GB["grouped_bar\n_make_grouped_bar\ngo.Bar x N  barmode=group\ncolors 2E86AB E84855 3BB273"]
+        BA["bar\n_make_bar\nsingle go.Bar"]
+        LN["line\n_make_line\ngo.Scatter\nmode=lines+markers+text"]
+        PI["pie\n_make_pie\ngo.Pie  hole=0.35"]
+        SK["none\nchart_object=None\nskip chart"]
+        SF["_safe_floats + fig.to_json\nchart_object: str"]
+        GB --> SF
+        BA --> SF
+        LN --> SF
+        PI --> SF
+    end
+
+    RB["response_builder_node\nfinal_response dict"]
+    FE["Streamlit\npio.from_json\nst.plotly_chart"]
+
+    SY --> KW
+    NV -->|"True"| EP
+    NV -->|"False"| RB
+
+    CS -->|"grouped_bar"| GB
+    CS -->|"bar"| BA
+    CS -->|"line"| LN
+    CS -->|"pie"| PI
+    CS -->|"none"| SK
+
+    SK --> RB
+    SF --> RB
+    RB --> FE
+
+    class EP,LC,PV viz
+    class GB,BA,LN,PI,SF viz
+    class NV,CS decision
+    class SK skip
+    class FE ok
+```
+
+> The key insight: `chart_type="none"` is a valid terminal state that silently skips chart generation — the text answer always reaches [response_builder](file:///home/ahmedsoliman/AI_projects/financial_task_visuals/Financial-main/agent/app/graph/nodes/response_builder_node.py#11-36) regardless of the visualization branch outcome.
+
+---
+
+## Diagram 6 — Error Handling Flow
+
+```mermaid
+flowchart TD
+    classDef normal  fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef errdet  fill:#FAC775,stroke:#BA7517,color:#412402
+    classDef errst   fill:#F8D7DA,stroke:#DC3545,color:#721C24
+    classDef recover fill:#D4EDDA,stroke:#28A745,color:#155724
+
+    START["Pipeline Start"]
+
+    E1{"inject_memory\nfails?"}
+    R1["long_term_context = empty string\nPipeline continues normally"]
+
+    E2{"Retriever N\nfails?"}
+    R2["_safe_N returns empty list\nOther backends still run\nstrategy excludes failed backend"]
+
+    E3{"All retrievers\nreturn empty?"}
+    R3["answer = No matching data found\nin Arabic\nPipeline continues to intent check"]
+
+    E4{"LLM provider\nfails?"}
+    R4["try next provider\nGroq Gemini HF NVIDIA Ollama"]
+    E4F{"All 5 providers\nfail?"}
+    R4F["answer = Arabic error message\nNo chart generated"]
+
+    E5{"JSON parse\nfail in extractor?"}
+    R5["chart_spec = chart_type none\nChart silently skipped\nText answer returned"]
+
+    E6{"chart_type\n== none?"}
+    R6["chart_object = None\nresponse_builder skips chart_data\nText answer only"]
+
+    E7{"pio.from_json\nfails in Streamlit?"}
+    R7["st.warning shown\nText answer still visible"]
+
+    START --> E1
+    E1 -->|"yes"| R1
+    E1 -->|"no"| E2
+    R1 --> E2
+
+    E2 -->|"yes"| R2
+    E2 -->|"no"| E3
+    R2 --> E3
+
+    E3 -->|"yes"| R3
+    E3 -->|"no"| E4
+    R3 --> E4
+
+    E4 -->|"yes — except"| R4
+    R4 --> E4F
+    E4F -->|"yes"| R4F
+    E4F -->|"no — success"| E5
+    E4 -->|"no — success"| E5
+
+    E5 -->|"yes — JSONDecodeError"| R5
+    E5 -->|"no"| E6
+    R5 --> E6
+
+    E6 -->|"yes"| R6
+    E6 -->|"no — has chart_object"| E7
+    R6 --> E7
+
+    E7 -->|"yes"| R7
+    E7 -->|"no — renders OK"| DONE["Chart + Answer rendered"]
+
+    class START,DONE normal
+    class E1,E2,E3,E4,E4F,E5,E6,E7 errdet
+    class R4F errst
+    class R1,R2,R3,R4,R5,R6,R7 recover
+```
+
+> Every failure point has a documented recovery path. The system degrades gracefully — the worst case is an Arabic error message; it never crashes the frontend.
+
+---
+
+## Diagram 7 — Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User
+    participant Streamlit
+    participant FastAPI
+    participant LangGraph
+    participant Memory_DB
+    participant Elasticsearch
+    participant pgvector
+    participant SQL_DB
+    participant Groq_LLM
+    participant Plotly
+
+    User->>Streamlit: types Arabic query
+    Streamlit->>FastAPI: POST /query QueryRequest JSON
+    FastAPI->>LangGraph: initialize AgentState
+    activate LangGraph
+
+    LangGraph->>Memory_DB: cosine search past sessions
+    Memory_DB-->>LangGraph: long_term_context string
+
+    Note over LangGraph,SQL_DB: asyncio.gather — parallel retrieval
+
+    par parallel retrieval
+        LangGraph->>Elasticsearch: BM25 query financial_metrics + financial_documents
+        Elasticsearch-->>LangGraph: List[SourceChunk] by _score
+    and
+        LangGraph->>pgvector: cosine query embedding <=> vector
+        pgvector-->>LangGraph: List[SourceChunk] by similarity
+    and
+        LangGraph->>SQL_DB: ILIKE match nbe_financial_records
+        SQL_DB-->>LangGraph: List[SourceChunk] by match_count
+    end
+
+    LangGraph->>LangGraph: RRF fusion k=60 top 15 results
+
+    Note over LangGraph,Groq_LLM: LLM call 1 — synthesize temp=0.1
+
+    LangGraph->>Groq_LLM: system + user messages with context
+    activate Groq_LLM
+    Groq_LLM-->>LangGraph: Arabic answer with Markdown table
+    deactivate Groq_LLM
+
+    Note over LangGraph: needs_visualization=True — viz branch
+
+    LangGraph->>LangGraph: intent_detector checks keyword set
+
+    Note over LangGraph,Groq_LLM: LLM call 2 — data extraction temp=0.0
+
+    LangGraph->>Groq_LLM: extraction prompt with answer text
+    activate Groq_LLM
+    Groq_LLM-->>LangGraph: raw JSON chart_spec string
+    deactivate Groq_LLM
+
+    LangGraph->>LangGraph: parse + validate chart_spec
+    LangGraph->>Plotly: chart_spec dict to chart_generator_node
+    Plotly-->>LangGraph: fig.to_json string
+
+    LangGraph->>FastAPI: final_response dict
+    deactivate LangGraph
+
+    FastAPI-->>Streamlit: HTTP 200 QueryResponse JSON
+    Streamlit->>User: st.markdown answer + st.plotly_chart fig
+```
+
+> `activate/deactivate` blocks show when each component is actively processing. Parallel retrieval is shown with the [par](file:///home/ahmedsoliman/AI_projects/financial_task_visuals/Financial-main/agent/app/graph/nodes/data_extractor_node.py#193-212) block — all three queries fire simultaneously.
+
+---
+
+## Diagram 8 — Class Diagram
+
+```mermaid
+classDiagram
+    class QueryRequest {
+        +str query
+        +Optional~str~ user_id
+        +Optional~str~ session_id
+        +int top_k = 5
+        +bool use_vector = True
+        +bool use_keyword = True
+        +bool use_graph = False
+    }
+
+    class QueryResponse {
+        +str answer
+        +Optional~str~ chart_data
+        +float confidence
+        +List~dict~ sources
+        +str retrieval_strategy
+    }
+
+    class AgentState {
+        +str query
+        +str intent
+        +List~str~ sub_queries
+        +List~dict~ vector_results
+        +List~dict~ keyword_results
+        +List~dict~ sql_results
+        +List~dict~ graph_results
+        +List~dict~ fused_results
+        +str retrieval_strategy
+        +str answer
+        +float confidence
+        +List~dict~ sources
+        +str long_term_context
+        +bool needs_visualization
+        +Optional~dict~ chart_spec
+        +List~dict~ data_points
+        +Optional~str~ chart_object
+        +dict final_response
+    }
+
+    class SourceChunk {
+        +str text
+        +int page_number
+        +float score
+        +str source_type
+        +str element_type
+    }
+
+    class GraphTriple {
+        +str source
+        +str relation
+        +str target
+        +dict properties
+    }
+
+    class ChartSpec {
+        +str chart_type
+        +str title
+        +str x_label
+        +str y_label
+        +List~str~ x
+        +Optional~dict~ series
+        +Optional~List~str~~ labels
+        +Optional~List~float~~ values
+    }
+
+    QueryRequest --> AgentState : initializes
+    AgentState --> QueryResponse : _state_to_response
+    SourceChunk --o AgentState : vector keyword sql results
+    GraphTriple --o AgentState : graph_triples
+    ChartSpec --o AgentState : chart_spec field
+    AgentState --> ChartSpec : data_extractor writes
+    ChartSpec --> AgentState : chart_generator reads
+```
+
+> Generics shown with `~` notation per Mermaid classDiagram syntax. `--o` denotes composition (aggregation). `-->` denotes directed association.
